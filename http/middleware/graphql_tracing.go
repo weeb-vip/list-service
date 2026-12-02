@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"strings"
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/weeb-vip/list-service/internal/logger"
@@ -26,14 +27,20 @@ func (e GraphQLTracingExtension) Validate(schema graphql.ExecutableSchema) error
 // InterceptOperation traces GraphQL operations
 func (e GraphQLTracingExtension) InterceptOperation(ctx context.Context, next graphql.OperationHandler) graphql.ResponseHandler {
 	rc := graphql.GetOperationContext(ctx)
+	operationName, fetchName := operationNames(rc.OperationName)
+
+	attrs := []attribute.KeyValue{
+		attribute.String("graphql.operation.name", operationName),
+		attribute.String("graphql.operation.type", string(rc.Operation.Operation)),
+		attribute.String("graphql.document", rc.RawQuery),
+	}
+	if fetchName != "" {
+		attrs = append(attrs, attribute.String("graphql.subgraph.fetch_name", fetchName))
+	}
 
 	tracer := tracing.GetTracer(ctx)
 	ctx, span := tracer.Start(ctx, "GraphQL "+string(rc.Operation.Operation),
-		trace.WithAttributes(
-			attribute.String("graphql.operation.name", rc.OperationName),
-			attribute.String("graphql.operation.type", string(rc.Operation.Operation)),
-			attribute.String("graphql.document", rc.RawQuery),
-		),
+		trace.WithAttributes(attrs...),
 		trace.WithSpanKind(trace.SpanKindServer),
 		tracing.GetEnvironmentAttribute(),
 	)
@@ -42,7 +49,7 @@ func (e GraphQLTracingExtension) InterceptOperation(ctx context.Context, next gr
 	// Log GraphQL operation start
 	log := logger.FromCtx(ctx)
 	log.Info().
-		Str("operation_name", rc.OperationName).
+		Str("operation_name", operationName).
 		Str("operation_type", string(rc.Operation.Operation)).
 		Msg("GraphQL operation started")
 
@@ -57,18 +64,51 @@ func (e GraphQLTracingExtension) InterceptOperation(ctx context.Context, next gr
 				span.RecordError(err)
 				log.Error().
 					Err(err).
-					Str("operation_name", rc.OperationName).
+					Str("operation_name", operationName).
 					Msg("GraphQL operation error")
 			}
 		}
 
 		log.Info().
-			Str("operation_name", rc.OperationName).
+			Str("operation_name", operationName).
 			Str("operation_type", string(rc.Operation.Operation)).
 			Msg("GraphQL operation completed")
 
 		return response
 	}
+}
+
+// operationNames returns the client operation name for rc.OperationName and,
+// when the router named the request as a subgraph fetch, that fetch name.
+//
+// Cosmo Router, with engine.enable_subgraph_fetch_operation_name on, names each
+// subgraph request $OperationName__$SubgraphName__$FetchID, e.g.
+// CharactersAndStaffByAnimeId__anime_api__0. Recording that verbatim as
+// graphql.operation.name would make an exact-match search for the client's
+// operation miss, so it is split back: the client name goes on
+// graphql.operation.name and the full fetch name on graphql.subgraph.fetch_name.
+//
+// Anything not in that shape -- a direct call that skips the router, or an
+// anonymous fetch -- is returned unchanged with an empty fetch name.
+func operationNames(name string) (operation string, fetch string) {
+	parts := strings.Split(name, "__")
+	if len(parts) < 3 {
+		return name, ""
+	}
+
+	fetchID := parts[len(parts)-1]
+	subgraph := parts[len(parts)-2]
+	if fetchID == "" || subgraph == "" || strings.Trim(fetchID, "0123456789") != "" {
+		return name, ""
+	}
+
+	// Split from the right: a client operation name may itself contain "__".
+	operation = strings.Join(parts[:len(parts)-2], "__")
+	if operation == "" {
+		return name, ""
+	}
+
+	return operation, name
 }
 
 // InterceptField traces only root-level GraphQL field resolutions
