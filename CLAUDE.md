@@ -57,6 +57,7 @@ This is a Go-based GraphQL microservice for anime list management with the follo
 - **User Lists**: CRUD operations for anime lists per user
 - **User Anime**: Track anime in lists with status, progress, ratings
 - **Authentication**: Uses `@Authenticated` directive (external auth service)
+- **Admin-only fields**: `@hasRole(role: "admin")` on a field restricts it to users whose gateway-set `x-user-roles` header carries that role (UNAUTHORIZED without a user, FORBIDDEN without the role); implemented in `internal/directives/hasrole.go`.
 - **Federation**: GraphQL federation support with `@key` directives
 
 ### Database Entities
